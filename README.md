@@ -1,10 +1,24 @@
 # HCUnlock — 小米运动健康 Health Connect 解锁（LSPosed 模块）
 
+[![Release](https://img.shields.io/github/v/release/Blade-gen/mi-health-healthconnect-unlock?label=Release)](https://github.com/Blade-gen/mi-health-healthconnect-unlock/releases/latest)
+[![CI](https://github.com/Blade-gen/mi-health-healthconnect-unlock/actions/workflows/build-release.yml/badge.svg)](https://github.com/Blade-gen/mi-health-healthconnect-unlock/actions/workflows/build-release.yml)
+[![License](https://img.shields.io/github/license/Blade-gen/mi-health-healthconnect-unlock)](LICENSE)
+
 在**中国大陆区域**解锁小米运动健康（`com.mi.health`）的 **Health Connect** 同步，
 **不改动区域设置**——大陆服务器、国行手表连接等其它逻辑完全保持原样。
 
 > 适用目标：小米运动健康 v3.58.0（versionCode 358000，国行版）。
-> 产物：`module/out/HCUnlock-v1.0.apk`（已签名，可直接安装）。
+
+---
+
+## 下载
+
+从 [Releases](../../releases/latest) 获取最新构建（由 GitHub Actions 在打 `v*` tag 时自动编译签名发布）：
+
+| 文件 | 说明 |
+|---|---|
+| `HCUnlock.apk` | LSPosed 模块（区域门控解锁 + 同步放行） |
+| `HCUnlock-PermAutogrant.zip` | 可选：root 开机模块（自动补授 `android.permission.health.*` 权限，解决国行 HyperOS 重启后 HC 授权丢失） |
 
 ---
 
@@ -12,11 +26,13 @@
 
 - [工作原理](#工作原理)
 - [实测验证](#实测验证)
+- [下载](#下载)
 - [模块说明](#模块说明)
 - [构建](#构建)
 - [安装与启用](#安装与启用)
 - [如何确认生效](#如何确认生效)
 - [已知边界](#已知边界)
+- [贡献](#贡献)
 - [项目结构](#项目结构)
 
 ---
@@ -274,6 +290,24 @@ adb shell "logcat -d | grep HealthConnectComponent | tail"
 - 卸载 LSPosed 模块即完全恢复原状（模块不做任何持久化改动）；
   卸载 root 开机模块（删除 `/data/adb/modules/hcunlock_perm`）后，授权恢复默认行为
   （重启后丢失）。
+
+---
+
+## 贡献
+
+欢迎提交 Issue / PR。基本约定：
+
+- **Hook 目标**随小米运动健康版本变化，改动前先在真机验证目标类与方法签名
+  （参考 `module/src/java/com/mi/health/hcunlock/HcUnlock.java` 的注释与日志）；
+- 所有 Hook 必须**精确作用域**：能按调用栈匹配就不要全局改，保持大陆服务器与
+  国行设备逻辑不变；
+- 提交信息建议 `fix:` / `feat:` / `docs:` / `ci:` 前缀；
+- 新增或修改 CI 构建流程后，本地先 `bash -n` 检查脚本、再验证 workflow；
+- **不要提交**：逆向产物（`reverse/`、目标 APK）、本机工具链（`android-sdk/`）、
+  构建产物（`module/out/`、`*.zip`）、任何密钥（`*.keystore`、`ci_secrets/`）——
+  详见 `.gitignore`；
+- 发布流程：合并到 `master` 后打 `v*` tag，GitHub Actions 自动构建并发布 Release
+  （见 `.github/workflows/build-release.yml`）。
 
 ---
 
