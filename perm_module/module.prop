@@ -1,0 +1,6 @@
+id=hcunlock_perm
+name=HCUnlock Perm Autogrant
+version=v1.0
+versionCode=1
+author=HCUnlock
+description=Re-grant android.permission.health.* runtime permissions for com.mi.health on every boot. Fixes Health Connect authorization being lost after each reboot on HyperOS.

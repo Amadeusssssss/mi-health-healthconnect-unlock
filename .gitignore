@@ -1,0 +1,25 @@
+# ── 专有/逆向产物（绝不提交，含版权风险）──
+reverse/
+小米运动健康.apk
+*.apk.original
+
+# ── 本机工具链（CI 自动下载，无需入库）──
+android-sdk/
+
+# ── 模块构建产物（CI 重新构建）──
+module/out/
+*.keystore
+*.idsig
+
+# ── CI 签名密钥（只进 GitHub Secrets，绝不入库）──
+ci_secrets/
+
+# ── perm 模块打包产物（CI 重新打 zip）──
+perm_module/*.zip
+
+# ── 开发/系统杂项 ──
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
