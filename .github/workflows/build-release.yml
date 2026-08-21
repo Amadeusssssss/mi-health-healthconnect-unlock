@@ -27,7 +27,7 @@ jobs:
         run: |
           set -e
           mkdir -p android-sdk/build-tools android-sdk/platforms
-          curl -fsSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r35-linux.zip
+          curl -fsSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r35_linux.zip
           curl -fsSL -o /tmp/pt.zip https://dl.google.com/android/repository/platform-35_r02.zip
           unzip -q /tmp/bt.zip -d /tmp/bt
           unzip -q /tmp/pt.zip -d /tmp/pt
