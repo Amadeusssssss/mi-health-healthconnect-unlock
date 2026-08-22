@@ -61,9 +61,6 @@ jobs:
             -d $OUT/classes @$OUT/sources.txt
           $BT/d8 --release --lib $AJ --classpath $XP --min-api 21 \
             --output $OUT/dex $(find $OUT/classes -name '*.class')
-          $BT/aapt2 link -o $OUT/unsigned.apk \
-            -I $AJ --manifest module/AndroidManifest.xml \
-            -A module/assets --auto-add-overlay
           python3 - <<'EOF'
           import zipfile
           apk = zipfile.ZipFile('module/out/unsigned.apk', 'a',
