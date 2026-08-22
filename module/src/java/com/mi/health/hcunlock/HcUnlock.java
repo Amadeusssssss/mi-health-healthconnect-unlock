@@ -8,6 +8,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Process;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -58,6 +61,9 @@ public final class HcUnlock {
     /** 最近一次 Health Connect 授权状态（null = 未知） */
     private static Boolean sHcAuthed;
 
+    /** 全量同步批窗口钩子：动态挂到 Room DAO 实现类上（避免被混淆的类名问题） */
+    private static final Set<String> sHookedDaoImpls = new HashSet<String>();
+
     private HcUnlock() {
     }
 
@@ -69,8 +75,101 @@ public final class HcUnlock {
         hookMineUtilIsGlobalRegion(cl);
         hookRegionExtIsInland(cl);
         hookHealthConnectAuthed(cl);
+        hookHealthConnectSyncDao(cl);
 
         pingLoadedOnce();
+        maybeStartManualSync(cl);
+    }
+
+    /**
+     * 同步队列 DAO：全量历史同步时，把查询窗口覆盖为 ManualSync 的批窗口，
+     * 突破 BaseSyncBiz 的 RECORD_MAX_LIFETIME=7 天限制。
+     *
+     * Room 生成的 DAO 实现类名可能被混淆，因此先在 FitnessDatabase_Impl 创建
+     * DAO 的回调里拿到实现实例，再对实现类按方法名动态挂钩子（幂等）。
+     */
+    private static void hookHealthConnectSyncDao(ClassLoader cl) {
+        try {
+            final Class<?> fbImpl = XposedHelpers.findClass(
+                    "com.xiaomi.fit.fitness.persist.db.FitnessDatabase_Impl", cl);
+            XposedHelpers.findAndHookMethod(fbImpl, "healthConnectSyncDao",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            Object dao = param.getResult();
+                            if (dao == null) {
+                                return;
+                            }
+                            hookDaoImpl(dao.getClass());
+                        }
+                    });
+            XposedBridge.log(HC_TAG + " hooked FitnessDatabase_Impl#healthConnectSyncDao()");
+        } catch (Throwable t) {
+            XposedBridge.log(HC_TAG + " failed to hook HealthConnectSyncDao: " + t);
+        }
+    }
+
+    /** 对 DAO 实现类动态挂批窗口钩子（方法名匹配，幂等） */
+    private static void hookDaoImpl(Class<?> impl) {
+        if (!sHookedDaoImpls.add(impl.getName())) {
+            return;
+        }
+        XC_MethodHook window = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                if (!ManualSync.isBatchActive()) {
+                    return;
+                }
+                if (p.args.length >= 4 && p.args[2] instanceof Long && p.args[3] instanceof Long) {
+                    p.args[2] = ManualSync.getBatchStart();
+                    p.args[3] = ManualSync.getBatchEnd();
+                }
+            }
+        };
+        XposedBridge.hookAllMethods(impl, "getUnSyncedListByTimeRange", window);
+        XposedBridge.hookAllMethods(impl, "getSyncedByTypeAndTimeRange", window);
+        XposedBridge.log(HC_TAG + " hooked dao impl " + impl.getName()
+                + " for full-window batch sync");
+    }
+
+    /**
+     * 全量同步前调用：确保 DAO 实现类已被挂上批窗口钩子。
+     * 通过触发各 BaseSyncBiz 的 lazy DAO 初始化来走到上面的 afterHookedMethod。
+     */
+    public static void ensureSyncDaosReady(ClassLoader cl) {
+        try {
+            Class<?> utils = XposedHelpers.findClass(
+                    "com.xiaomi.fitness.repo.healthconnect.utils.HealthConnectSyncUtils", cl);
+            Object inst = XposedHelpers.getStaticObjectField(utils, "INSTANCE");
+            String[] getters = {"getHrBiz", "getStepBiz", "getSpo2Biz",
+                    "getCalorieBiz", "getSleepBiz"};
+            for (String getter : getters) {
+                try {
+                    Object biz = XposedHelpers.callMethod(inst, getter);
+                    XposedHelpers.callMethod(biz, "getHealthConnectSyncDao");
+                } catch (Throwable ignored) {
+                    // 单个类型失败不影响其它
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 手动同步守护线程仅在 :device 进程启动（该进程承载 Health Connect 同步） */
+    private static boolean isDeviceProcess() {
+        return sProcessName != null && sProcessName.contains(":device");
+    }
+
+    /** 上下文就绪后启动手动同步监听线程（幂等，仅 :device） */
+    private static void maybeStartManualSync(ClassLoader cl) {
+        if (!isDeviceProcess()) {
+            return;
+        }
+        Context ctx = getAppContext();
+        if (ctx == null) {
+            return;
+        }
+        ManualSync.start(ctx, cl);
     }
 
     /** 捕获宿主 App 上下文：Application.attach 回调中拿到 Context 用于跨进程回传 */
@@ -86,6 +185,7 @@ public final class HcUnlock {
                             if (sAppContext == null && param.args[0] instanceof Context) {
                                 sAppContext = (Context) param.args[0];
                                 pingLoadedOnce();
+                                maybeStartManualSync(cl);
                             }
                         }
                     });

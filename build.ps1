@@ -19,7 +19,7 @@ $XposedApi = Join-Path $Repo 'toolchain\xposed-api-82.jar'
 $KeyStore  = Join-Path $Repo 'keystore\hcunlock.keystore'
 $KeyAlias  = 'hcunlock'
 $KeyPass   = 'hcunlock123'
-$Version   = '1.1.0'
+$Version   = '1.2.0'
 
 function Assert-Exists([string]$Path, [string]$What) {
     if (-not (Test-Path $Path)) { throw "Missing $What : $Path" }

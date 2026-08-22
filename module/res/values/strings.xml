@@ -10,7 +10,11 @@
     <string name="label_proc">触发进程</string>
     <string name="label_perm">健康权限</string>
     <string name="label_sync">HC 同步放行</string>
+    <string name="label_sync_progress">同步进度</string>
     <string name="sync_none">尚未触发</string>
+    <string name="sync_in_progress">同步进行中…</string>
+    <string name="sync_done">已完成</string>
+    <string name="sync_failed">失败</string>
     <string name="hint_inactive">请在 LSPosed 中启用本模块并勾选作用域 com.mi.health；如需自动检测 HC 授权状态，请在 KernelSU 中授予 HCUnlock Root 权限。然后打开一次小米运动健康，回到本页点击“重新检测”。</string>
     <string name="hint_unauthorized">已确认模块注入 com.mi.health，但 Health Connect 尚未授权：请打开小米运动健康 → 数据管理 → Health Connect 完成授权。</string>
     <string name="hint_authorized">Health Connect 已授权，数据将正常同步。打开小米运动健康的“数据管理 → Health Connect”可调整授权范围。</string>
@@ -18,8 +22,14 @@
     <string name="section_actions">快捷操作</string>
     <string name="btn_open_hc">打开 Health Connect</string>
     <string name="btn_open_fitness">打开小米运动健康</string>
+    <string name="btn_sync_history">全量同步历史数据</string>
     <string name="btn_retest">重新检测</string>
     <string name="toast_hc_missing">未找到 Health Connect 应用</string>
     <string name="toast_refresh">请确保小米运动健康已打开至少一次</string>
-    <string name="version_info">HCUnlock v1.1.0 · 为小米运动健康解锁 Health Connect 同步</string>
+    <string name="toast_sync_working">正在触发全量历史同步…</string>
+    <string name="toast_sync_ok">已提交全量同步请求：正在把缺失历史分批补入 Health Connect（数小时量级），已提交即生效，可稍后点击“重新检测”查看同步计数</string>
+    <string name="toast_sync_err">全量同步触发失败：请确认小米运动健康已打开（:device 进程已启动）</string>
+    <string name="toast_sync_timeout">已写入全量请求：请打开一次小米运动健康，稍后点击“重新检测”查看结果</string>
+    <string name="toast_sync_no_root">无法触发：请先在 KernelSU/Magisk 中授予 HCUnlock Root 权限</string>
+    <string name="version_info">HCUnlock v1.2.0 · 为小米运动健康解锁 Health Connect 同步</string>
 </resources>

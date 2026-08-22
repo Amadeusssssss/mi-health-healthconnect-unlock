@@ -14,6 +14,9 @@ module/out/
 # ── CI 签名密钥（只进 GitHub Secrets，绝不入库）──
 ci_secrets/
 
+# ── 本机签名密钥（build.ps1 首次运行自动生成；本地信息不入库）──
+keystore/
+
 # ── perm 模块打包产物（CI 重新打 zip）──
 perm_module/*.zip
 

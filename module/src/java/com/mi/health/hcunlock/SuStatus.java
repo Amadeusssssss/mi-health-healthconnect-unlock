@@ -1,7 +1,12 @@
 package com.mi.health.hcunlock;
 
+import android.util.Log;
+
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,6 +23,9 @@ public final class SuStatus {
 
     private static final Pattern HC_PERM =
             Pattern.compile("android\\.permission\\.health\\.[A-Za-z0-9_]+: granted=(true|false)");
+
+    /** UI 侧日志 tag（logcat 过滤用） */
+    private static final String LOG_TAG = "HCUnlockUI";
 
     private SuStatus() {
     }
@@ -65,6 +73,74 @@ public final class SuStatus {
         }
     }
 
+    /**
+     * 手动同步历史数据：向 :device 守护线程的请求文件写入触发信号并等待结果。
+     *
+     * 触发文件位于应用私有目录（由宿主内的 ManualSync 守护线程监听），
+     * 本进程以 root 身份写入（MIUI/HyperOS 上跨进程 IPC 全部被包可见性拦截，
+     * root 直写是唯一可靠通道）。
+     *
+     * @param content 请求内容："1" = 常规同步（队列内最近 7 天）；
+     *                "full" 或 "full:startSec:endSec" = 全量历史同步
+     * @return 结果字符串："ok" / "fullok ..." / "err ..." / "timeout"；
+     *         root 不可用时返回 null
+     */
+    public static String requestManualSync(String content) {
+        if (content == null || content.isEmpty()) {
+            content = "1";
+        }
+        if (content.indexOf('\'') >= 0 || content.indexOf('\n') >= 0) {
+            content = "1";
+        }
+        String script =
+                "D=/data/data/com.mi.health/files/hcunlock\n" +
+                "mkdir -p $D 2>/dev/null\n" +
+                "U=$(stat -c %u /data/data/com.mi.health 2>/dev/null)\n" +
+                "G=$(stat -c %g /data/data/com.mi.health 2>/dev/null)\n" +
+                "if [ -n \"$U\" ]; then chown $U:$G $D 2>/dev/null; fi\n" +
+                "C=$(ls -Zd /data/data/com.mi.health/files 2>/dev/null | awk '{print $1}')\n" +
+                "if [ ! -f $D/sync.req ]; then touch $D/sync.req; fi\n" +
+                "echo '" + content + "' > $D/sync.req 2>/dev/null\n" +
+                "if ! grep -q '" + content + "' $D/sync.req 2>/dev/null; then echo noroot; exit 0; fi\n" +
+                "if [ -n \"$U\" ]; then chown $U:$G $D/sync.req 2>/dev/null; fi\n" +
+                "if [ -n \"$C\" ]; then chcon \"$C\" $D/sync.req 2>/dev/null; fi\n" +
+                "sleep 2\n" +
+                "if [ -s $D/sync.resp ]; then cat $D/sync.resp; exit 0; fi\n" +
+                "echo submitted";
+        return exec(script);
+    }
+
+    /**
+     * 读取最近一次手动同步进度：从 LSPosed 日志取最后一条
+     * "[HCUnlock][ManualSync] batch done type=<type> to=<sec>"。
+     * 返回 "progress <type> <sec>"；无进度或 root 不可用时返回 null。
+     */
+    public static String querySyncProgress() {
+        String out = exec("ls -t /data/adb/lspd/log/verbose_*.log 2>/dev/null | head -1"
+                + " | xargs grep -a 'ManualSync] batch done' 2>/dev/null | tail -1");
+        if (out == null) {
+            return null;
+        }
+        Matcher m = Pattern.compile("batch done type=(\\S+) to=(\\d+)").matcher(out);
+        if (m.find()) {
+            return "progress " + m.group(1) + " " + m.group(2);
+        }
+        return null;
+    }
+
+    /**
+     * 读取最近一次手动同步结果（守护线程写入的 sync.resp 内容）。
+     * @return 结果字符串；无结果或 root 不可用时返回 null
+     */
+    public static String readManualSyncResult() {
+        String out = exec("cat /data/data/com.mi.health/files/hcunlock/sync.resp 2>/dev/null");
+        if (out == null) {
+            return null;
+        }
+        String line = out.trim();
+        return line.isEmpty() ? null : line;
+    }
+
     private static String parseProcess(String out) {
         if (out == null) {
             return null;
@@ -78,29 +154,62 @@ public final class SuStatus {
         return null;
     }
 
-    /** 执行 su -c cmd；退出码 0 返回 stdout，否则返回 null */
+    /**
+     * 执行 su -c cmd；退出码 0 返回 stdout，否则返回 null。
+     * 带 20s 超时（KernelSU 未授权时避免提示等待导致界面无反馈）与详细日志。
+     */
     private static String exec(String cmd) {
         Process p = null;
         try {
+            Log.i(LOG_TAG, "su exec: " + cmd);
             p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
-            BufferedReader r = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) {
-                sb.append(line).append('\n');
+            final Process proc = p;
+            final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            final ByteArrayOutputStream err = new ByteArrayOutputStream();
+            Thread to = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    pipe(proc.getInputStream(), out);
+                }
+            }, "su-out");
+            Thread te = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    pipe(proc.getErrorStream(), err);
+                }
+            }, "su-err");
+            to.start();
+            te.start();
+            boolean done = p.waitFor(20, TimeUnit.SECONDS);
+            to.join(1000);
+            te.join(1000);
+            int code = p.exitValue();
+            Log.i(LOG_TAG, "su done code=" + code + " out=" + out.toString().trim());
+            if (err.size() > 0) {
+                Log.w(LOG_TAG, "su stderr: " + err.toString().trim());
             }
-            r.close();
-            if (p.waitFor() != 0) {
-                return null;
-            }
-            return sb.toString();
+            return done && code == 0 ? out.toString("UTF-8") : null;
         } catch (Throwable t) {
+            Log.w(LOG_TAG, "su exec failed: " + t);
             return null;
         } finally {
             if (p != null) {
-                try { p.destroy(); } catch (Throwable ignored) { }
+                try {
+                    p.destroy();
+                } catch (Throwable ignored) {
+                }
             }
+        }
+    }
+
+    private static void pipe(InputStream in, ByteArrayOutputStream sink) {
+        byte[] buf = new byte[4096];
+        int n;
+        try {
+            while ((n = in.read(buf)) >= 0) {
+                sink.write(buf, 0, n);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

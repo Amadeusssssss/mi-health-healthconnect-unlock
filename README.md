@@ -234,12 +234,12 @@ Hook 后 `com.mi.health`、`:device`、`:widgetProvider` 三个进程正常运�
 #   JDK 8+（本机为 JDK 17）
 
 powershell -ExecutionPolicy Bypass -File build.ps1
-# 产物：module\out\HCUnlock-v1.1.0.apk（自动生成签名密钥 hcunlock.keystore）
+# 产物：module\out\HCUnlock-v1.2.0.apk（自动生成签名密钥 hcunlock.keystore）
 ```
 
 ## 安装与启用
 
-1. 安装模块：`adb install -r module\out\HCUnlock-v1.1.0.apk`
+1. 安装模块：`adb install -r module\out\HCUnlock-v1.2.0.apk`
 2. 在 LSPosed（LSPatch 不适用）中启用模块，并把作用域勾选
    `com.mi.health`；**重启**（经典 LSPosed 的 `lspd` 守护进程缓存配置，
    必须重启框架或设备后生效）。
@@ -285,6 +285,34 @@ adb shell "logcat -d | grep HealthConnectComponent | tail"
 # 期望： init hc info:false - cn - true   （而非 "main land do not use health connect!!"）
 ```
 
+## 全量同步历史数据（v1.2.0）
+
+正常情况下，HC 同步只会在 `:device` 进程启动或每日数据变化时自动执行，且应用
+自身只处理同步队列（`health_connect_sync_info`）里最近 7 天（`RECORD_MAX_LIFETIME`）
+的记录——**从未入队的历史数据（如首次授权 HC 之前的数据）永远不会被同步**。
+
+HCUnlock 配套界面的「快捷操作」提供 **全量同步历史数据** 一键补全：
+
+1. 界面以 root 身份向 `com.mi.health` 数据目录写入触发请求
+   （`files/hcunlock/sync.req`，内容 `full`；MIUI 包可见性限制下唯一可靠通道）；
+2. 模块内 `ManualSync` 守护线程（仅运行于 `:device` 进程）读到请求后：
+   - **镜像入队**：把 `hr_record` / `step_record` / `spo2_record` / `calorie_record` /
+     `sleep_segment` 中「不存在于同步队列（按主键 `uid,dataType,type,sid,key,time`）」
+     的历史行 `INSERT OR IGNORE` 补进队列（`status=0`），同时修复心率快照的
+     `date_time` → `time` 键（否则 HC SDK 整批校验失败）；
+   - **分批回填**：同步钩子把 `HealthConnectSyncDao.getUnSyncedListByTimeRange` /
+     `getSyncedByTypeAndTimeRange` 的查询窗口动态覆盖为当前批 `[cursor, cursor+7天]`，
+     逐批调用 `checkAndStartSync()` → `syncDailyRecords(["step","hr","spo2","calorie","sleep"])`，
+     避免百万行数据一次性加载导致 OOM；已同步批次落库后推进下一批；
+3. 状态卡的「同步进度」行实时显示当前类型与推进到的时间点（读取 LSPosed 日志）；
+   批处理可中断续跑（已同步记录持久化，重复触发幂等）。
+
+> 前置条件：
+> - 在 KernelSU / Magisk 管理器的「超级用户」中授予 HCUnlock Root 权限；
+> - 小米运动健康至少打开过一次（确保 `:device` 进程已加载模块且守护线程启动）。
+
+> 调试/局部验证：向 `sync.req` 写入 `full:<startSec>:<endSec>` 可只同步指定时间范围。
+
 ## 已知边界
 
 - 需要系统已安装 Health Connect（`com.google.android.apps.healthdata`）且
@@ -297,6 +325,12 @@ adb shell "logcat -d | grep HealthConnectComponent | tail"
   模块本身（LSPosed，运行在应用进程内、无 su）无法提权补授，故依赖
   `perm_module`（root 开机模块）在开机后 `pm grant` 恢复。若不带该 root 模块，
   授权仍会在每次重启后丢失（需每次手动重新授权）；
+- **全量同步规模**：源库历史可达百万级行（心率约 70 万/年），全量按 7 天窗口分批，
+  通常需要数小时；期间请保持小米运动健康运行，中断后可继续（幂等）；
+- **心率快照缺陷**：手环每天 08:00 会写入一条以 `date_time` 为键（而非 `time`）
+  的心率快照，会导致心率批处理失败。全量镜像时模块会自动把 `date_time` 修正为
+  `time`；若模块未运行时该坏记录再次出现，需先手动修正
+  `hr_record` / `health_connect_sync_info` 中的 `"date_time"` → `"time"` 再同步；
 - 若小米运动健康升级后代码变化导致 Hook 失效，检查
   `logcat -d | grep HCUnlock` 中的 failed 日志并按新版本重新适配；
 - 卸载 LSPosed 模块即完全恢复原状（模块不做任何持久化改动）；
@@ -334,6 +368,7 @@ health/
 │   └── src/java/com/mi/health/hcunlock/
 │       ├── MainHook.java         # 入口（IXposedHookLoadPackage）
 │       ├── HcUnlock.java         # 区域门控 Hook 的实现 + 状态回传
+│       ├── ManualSync.java       # 手动同步历史数据（:device 守护线程）
 │       ├── MainActivity.java     # 配套界面：HC 授权状态 + 快捷打开 HC
 │       ├── HcStatus.java         # 状态持久化（SharedPreferences）
 │       ├── HookStatusReceiver.java / StatusSinkActivity.java  # 备选回传通道

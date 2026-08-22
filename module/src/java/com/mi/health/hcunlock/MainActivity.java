@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -32,6 +33,8 @@ public class MainActivity extends Activity {
     /** 与 HookStatusProvider 共用的状态文件名 */
     public static final String PREFS_NAME = "hcunlock_status";
 
+    private static final String TAG = "HCUnlockUI";
+
     private static final String HC_PKG = "com.google.android.apps.healthdata";
     private static final String FITNESS_PKG = "com.mi.health";
 
@@ -40,6 +43,7 @@ public class MainActivity extends Activity {
     private TextView tvProc;
     private TextView tvPerm;
     private TextView tvSync;
+    private TextView tvSyncProgress;
     private TextView tvHint;
 
     @Override
@@ -58,10 +62,12 @@ public class MainActivity extends Activity {
         tvProc = findViewById(R.id.tv_proc);
         tvPerm = findViewById(R.id.tv_perm);
         tvSync = findViewById(R.id.tv_sync);
+        tvSyncProgress = findViewById(R.id.tv_sync_progress);
         tvHint = findViewById(R.id.tv_hint);
 
         View btnOpenHc = findViewById(R.id.btn_open_hc);
         View btnOpenFitness = findViewById(R.id.btn_open_fitness);
+        View btnSyncHistory = findViewById(R.id.btn_sync_history);
         Button btnRetest = findViewById(R.id.btn_retest);
 
         btnOpenHc.setOnClickListener(new View.OnClickListener() {
@@ -76,6 +82,12 @@ public class MainActivity extends Activity {
                 launchApp(FITNESS_PKG);
             }
         });
+        btnSyncHistory.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerManualSync();
+            }
+        });
         btnRetest.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -86,6 +98,42 @@ public class MainActivity extends Activity {
         });
 
         refreshStatus();
+    }
+
+    /** 全量历史同步：root 写入 full 请求 -> :device 守护线程镜像入队并分批回填 */
+    private void triggerManualSync() {
+        Log.i(TAG, "manual sync button clicked");
+        final Toast busy = Toast.makeText(this, R.string.toast_sync_working,
+                Toast.LENGTH_SHORT);
+        busy.show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String r = SuStatus.requestManualSync("full");
+                Log.i(TAG, "manual sync request result: " + r);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        busy.cancel();
+                        interpretSyncResult(r);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void interpretSyncResult(String r) {
+        if (r == null) {
+            Toast.makeText(this, R.string.toast_sync_no_root, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (r.startsWith("ok") || r.startsWith("started") || r.startsWith("submitted")) {
+            Toast.makeText(this, R.string.toast_sync_ok, Toast.LENGTH_SHORT).show();
+        } else if (r.startsWith("err")) {
+            Toast.makeText(this, R.string.toast_sync_err, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, R.string.toast_sync_timeout, Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
@@ -120,7 +168,8 @@ public class MainActivity extends Activity {
                 final int[] perms = SuStatus.queryHcPerms();
                 final String proc = SuStatus.queryHookProcess();
                 final int syncCount = SuStatus.querySyncCount();
-                if (perms == null && proc == null && syncCount < 0) {
+                final String syncProg = SuStatus.querySyncProgress();
+                if (perms == null && proc == null && syncCount < 0 && syncProg == null) {
                     return;
                 }
                 runOnUiThread(new Runnable() {
@@ -141,6 +190,9 @@ public class MainActivity extends Activity {
                         }
                         if (syncCount > s.syncCount) {
                             s.syncCount = syncCount;
+                        }
+                        if (syncProg != null) {
+                            s.syncProg = syncProg;
                         }
                         applyStatus(s);
                         // 持久化，之后即使无 root 也能展示
@@ -181,6 +233,38 @@ public class MainActivity extends Activity {
         tvSync.setText(s.syncCount > 0
                 ? String.format(Locale.getDefault(), "%d 次", s.syncCount)
                 : getString(R.string.sync_none));
+        tvSyncProgress.setText(formatProgress(s.syncProg));
+    }
+
+    /** 解析守护线程写入的 sync.resp：progress <type> <sec> / started / fullok / err */
+    private String formatProgress(String raw) {
+        if (raw == null) {
+            return "-";
+        }
+        String s = raw.trim();
+        if (s.startsWith("progress")) {
+            String[] p = s.split(" +");
+            if (p.length >= 3) {
+                try {
+                    long sec = Long.parseLong(p[2]);
+                    return p[1] + " 至 "
+                            + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                            .format(new Date(sec * 1000L));
+                } catch (Exception ignored) {
+                }
+            }
+            return getString(R.string.sync_in_progress);
+        }
+        if (s.startsWith("fullok") || s.startsWith("ok")) {
+            return getString(R.string.sync_done);
+        }
+        if (s.startsWith("started")) {
+            return getString(R.string.sync_in_progress);
+        }
+        if (s.startsWith("err")) {
+            return getString(R.string.sync_failed);
+        }
+        return "-";
     }
 
     /** UI 状态数据 */
@@ -192,6 +276,7 @@ public class MainActivity extends Activity {
         long lastActive;
         String proc;
         int syncCount;
+        String syncProg;
     }
 
     private static String formatTime(long millis) {
