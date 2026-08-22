@@ -17,6 +17,11 @@ ci_secrets/
 # ── perm 模块打包产物（CI 重新打 zip）──
 perm_module/*.zip
 
+# ── 本地调试/截图/数据库转储等中间产物（不入库）──
+screens/
+toolchain/dump*.txt
+toolchain/modules_config*.db
+
 # ── 开发/系统杂项 ──
 *.log
 .DS_Store

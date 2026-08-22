@@ -204,8 +204,17 @@ Hook 后 `com.mi.health`、`:device`、`:widgetProvider` 三个进程正常运�
 ## 模块说明
 
 - 包名：`com.mi.health.hcunlock`（独立应用，与目标应用无关）
-- 仅含两个 Hook（见 [HcUnlock.java](module/src/java/com/mi/health/hcunlock/HcUnlock.java)），
-  全部通过 `XposedBridge.log("[HCUnlock] ...")` 输出可检索日志
+- Hook 逻辑集中在 [HcUnlock.java](module/src/java/com/mi/health/hcunlock/HcUnlock.java)
+  （入口门控 + 同步门控 + 尽力而为的授权状态捕获），全部通过
+  `XposedBridge.log("[HCUnlock] ...")` 输出可检索日志
+- 配套界面（`MainActivity`，Material Design）：
+  - 「HC 授权状态」卡片：已授权 / 未授权 / 未检测到，并显示授权权限数（x/y 项）
+  - 快捷按钮：「打开 Health Connect」「打开小米运动健康」
+  - 状态检测：Android 11+ 包可见性会拦截宿主→模块的跨进程调用
+    （Provider / 显式广播 / Activity 均被系统丢弃），MIUI/HyperOS 下改为
+    **root 直查**（需在 KernelSU 中给 HCUnlock 授予 Root 权限）：
+    `dumpsys package com.mi.health` 解析 `android.permission.health.*` 授权数、
+    LSPosed 日志读取 Hook 加载进程与同步放行次数；无 root 时回退缓存的钩子状态
 - `assets/xposed_init` 指向入口 `com.mi.health.hcunlock.MainHook`
 - Manifest 声明 `xposedmodule=true`、`xposedscope=com.mi.health`
 
@@ -225,17 +234,20 @@ Hook 后 `com.mi.health`、`:device`、`:widgetProvider` 三个进程正常运�
 #   JDK 8+（本机为 JDK 17）
 
 powershell -ExecutionPolicy Bypass -File build.ps1
-# 产物：module\out\HCUnlock-v1.0.apk（自动生成签名密钥 hcunlock.keystore）
+# 产物：module\out\HCUnlock-v1.1.0.apk（自动生成签名密钥 hcunlock.keystore）
 ```
 
 ## 安装与启用
 
-1. 安装模块：`adb install -r module\out\HCUnlock-v1.0.apk`
+1. 安装模块：`adb install -r module\out\HCUnlock-v1.1.0.apk`
 2. 在 LSPosed（LSPatch 不适用）中启用模块，并把作用域勾选
    `com.mi.health`；**重启**（经典 LSPosed 的 `lspd` 守护进程缓存配置，
    必须重启框架或设备后生效）。
 3. 打开小米运动健康 → 「我的 → 设置 → 三方数据管理」，
    出现「Health Connect」入口即可授权使用。
+
+> 配套界面自动检测 HC 授权状态需要 root（在 KernelSU / Magisk 管理中给
+> HCUnlock 授权）；未授权时状态卡显示「未检测到」，其余功能不受影响。
 
 ### 可选：安装开机自动补授权限的 root 模块
 
@@ -318,9 +330,14 @@ health/
 ├── module/                       # LSPosed 模块源码
 │   ├── AndroidManifest.xml
 │   ├── assets/xposed_init
+│   ├── res/                       # Material Design 配套界面资源（布局/主题/图标）
 │   └── src/java/com/mi/health/hcunlock/
 │       ├── MainHook.java         # 入口（IXposedHookLoadPackage）
-│       └── HcUnlock.java         # 区域门控 Hook 的实现
+│       ├── HcUnlock.java         # 区域门控 Hook 的实现 + 状态回传
+│       ├── MainActivity.java     # 配套界面：HC 授权状态 + 快捷打开 HC
+│       ├── HcStatus.java         # 状态持久化（SharedPreferences）
+│       ├── HookStatusReceiver.java / StatusSinkActivity.java  # 备选回传通道
+│       └── SuStatus.java         # root 直查 dumpsys/logcat（MIUI 下回传通道被拦截）
 ├── perm_module/                  # 可选：root 开机补授权限模块（Magisk/KernelSU）
 │   ├── module.prop               # 模块元数据
 │   ├── service.sh                # 开机后对 com.mi.health 执行 pm grant

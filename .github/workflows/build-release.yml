@@ -47,8 +47,15 @@ jobs:
           BT=android-sdk/build-tools/35.0.0
           XP=toolchain/xposed-api-82.jar
           OUT=module/out
-          mkdir -p $OUT/classes $OUT/dex
+          mkdir -p $OUT/classes $OUT/dex $OUT/gen
           find module/src/java -name '*.java' > $OUT/sources.txt
+          # resources (link 需要 resources 与 R.java: 添加编译步骤)
+          $BT/aapt2 compile --dir module/res -o $OUT/compiled_res.zip
+          $BT/aapt2 link -o $OUT/unsigned.apk \
+            -I $AJ --manifest module/AndroidManifest.xml \
+            -A module/assets --auto-add-overlay \
+            -R $OUT/compiled_res.zip --java $OUT/gen
+          find $OUT/gen -name '*.java' >> $OUT/sources.txt
           javac -source 8 -target 8 -encoding UTF-8 \
             -bootclasspath $AJ -classpath $XP \
             -d $OUT/classes @$OUT/sources.txt

@@ -1,15 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mi.health.hcunlock"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="3"
+    android:versionName="1.1.0">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="35" />
 
+    <!-- Android 11+ 包可见性：允许查询 Health Connect 与小米运动健康 -->
+    <queries>
+        <package android:name="com.google.android.apps.healthdata" />
+        <package android:name="com.mi.health" />
+    </queries>
+
     <application
-        android:label="HCUnlock"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
-        android:hasCode="true">
+        android:hasCode="true"
+        android:theme="@style/Theme.HCUnlock">
 
         <!-- LSPosed 模块声明 -->
         <meta-data
@@ -24,5 +32,34 @@
         <meta-data
             android:name="xposedscope"
             android:value="com.mi.health" />
+
+        <!-- 配套界面：Hook 生效状态 + 快捷打开 Health Connect -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.HCUnlock">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 状态接收器：钩子通过显式组件广播投递（备用通道） -->
+        <receiver
+            android:name=".HookStatusReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mi.health.hcunlock.PING" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 状态接收 Activity：宿主显式启动（透明、不进最近任务），
+             包可见性豁免通道，Hook 状态回传的主通道 -->
+        <activity
+            android:name=".StatusSinkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

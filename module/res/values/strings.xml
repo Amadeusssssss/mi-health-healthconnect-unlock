@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HCUnlock</string>
+
+    <string name="status_title">HC 授权状态</string>
+    <string name="status_active">已授权</string>
+    <string name="status_unauthorized">未授权</string>
+    <string name="status_inactive">未检测到</string>
+    <string name="label_last_active">最后活跃时间</string>
+    <string name="label_proc">触发进程</string>
+    <string name="label_perm">健康权限</string>
+    <string name="label_sync">HC 同步放行</string>
+    <string name="sync_none">尚未触发</string>
+    <string name="hint_inactive">请在 LSPosed 中启用本模块并勾选作用域 com.mi.health；如需自动检测 HC 授权状态，请在 KernelSU 中授予 HCUnlock Root 权限。然后打开一次小米运动健康，回到本页点击“重新检测”。</string>
+    <string name="hint_unauthorized">已确认模块注入 com.mi.health，但 Health Connect 尚未授权：请打开小米运动健康 → 数据管理 → Health Connect 完成授权。</string>
+    <string name="hint_authorized">Health Connect 已授权，数据将正常同步。打开小米运动健康的“数据管理 → Health Connect”可调整授权范围。</string>
+
+    <string name="section_actions">快捷操作</string>
+    <string name="btn_open_hc">打开 Health Connect</string>
+    <string name="btn_open_fitness">打开小米运动健康</string>
+    <string name="btn_retest">重新检测</string>
+    <string name="toast_hc_missing">未找到 Health Connect 应用</string>
+    <string name="toast_refresh">请确保小米运动健康已打开至少一次</string>
+    <string name="version_info">HCUnlock v1.1.0 · 为小米运动健康解锁 Health Connect 同步</string>
+</resources>
