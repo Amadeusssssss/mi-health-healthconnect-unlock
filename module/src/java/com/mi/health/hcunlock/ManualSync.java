@@ -49,7 +49,8 @@ public final class ManualSync {
     private static final long POLL_MS = 2000L;
     private static final long BATCH_DAYS = 7L;
     private static final long BATCH_WAIT_MS = 15000L;
-    private static final int BATCH_MAX_STALL = 8;   // 15s * 8 = 2min 无进展视为停滞
+    private static final int BATCH_MAX_STALL = 8;   // 15s * 8 = 2min 无进展视为未完成
+    private static final int BATCH_MAX_RETRY = 3;   // 未完成时重试同一批的次数上限
 
     /** 全量批窗口（供 DAO 钩子读取；未激活时正常同步不受影响） */
     private static volatile boolean sBatchActive = false;
@@ -321,6 +322,7 @@ public final class ManualSync {
                 continue;
             }
             XposedBridge.log(TAG + " batch sync type=" + type + " from=" + cursor);
+            int sameBatchRetry = 0;
             while (cursor < last) {
                 long bEnd = cursor + BATCH_DAYS * 86400L;
                 if (bEnd > last) {
@@ -335,7 +337,8 @@ public final class ManualSync {
                     if (!trigger(cl)) {
                         XposedBridge.log(TAG + " trigger failed at " + cursor);
                     }
-                    // 轮询直到批内清零或连续停滞
+                    // 轮询直到批内清零;未清零时重试同一批(避免推进导致漏同步)
+                    long remain = 1;
                     int stall = 0;
                     while (stall < BATCH_MAX_STALL) {
                         try {
@@ -343,18 +346,35 @@ public final class ManualSync {
                         } catch (InterruptedException e) {
                             return batchCount;
                         }
-                        long remain = countPending(db, type, cursor, bEnd);
+                        remain = countPending(db, type, cursor, bEnd);
                         if (remain == 0) {
                             break;
                         }
                         stall++;
                     }
+                    if (remain == 0) {
+                        XposedBridge.log(TAG + " batch done type=" + type + " to=" + bEnd);
+                        cursor = bEnd;
+                        batchCount++;
+                        sameBatchRetry = 0;
+                    } else {
+                        sameBatchRetry++;
+                        XposedBridge.log(TAG + " batch remain=" + remain
+                                + " retry=" + sameBatchRetry
+                                + " type=" + type + " at=" + cursor);
+                        if (sameBatchRetry >= BATCH_MAX_RETRY) {
+                            XposedBridge.log(TAG
+                                    + " batch stuck after retries, skip type="
+                                    + type + " to=" + bEnd);
+                            cursor = bEnd;
+                            batchCount++;
+                            sameBatchRetry = 0;
+                        }
+                        // 否则 continue:下一轮循环重新触发同一批
+                    }
                 } finally {
                     sBatchActive = false;
                 }
-                XposedBridge.log(TAG + " batch done type=" + type + " to=" + bEnd);
-                cursor = bEnd;
-                batchCount++;
             }
         }
         return batchCount;
