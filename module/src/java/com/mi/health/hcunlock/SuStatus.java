@@ -73,74 +73,6 @@ public final class SuStatus {
         }
     }
 
-    /**
-     * 手动同步历史数据：向 :device 守护线程的请求文件写入触发信号并等待结果。
-     *
-     * 触发文件位于应用私有目录（由宿主内的 ManualSync 守护线程监听），
-     * 本进程以 root 身份写入（MIUI/HyperOS 上跨进程 IPC 全部被包可见性拦截，
-     * root 直写是唯一可靠通道）。
-     *
-     * @param content 请求内容："1" = 常规同步（队列内最近 7 天）；
-     *                "full" 或 "full:startSec:endSec" = 全量历史同步
-     * @return 结果字符串："ok" / "fullok ..." / "err ..." / "timeout"；
-     *         root 不可用时返回 null
-     */
-    public static String requestManualSync(String content) {
-        if (content == null || content.isEmpty()) {
-            content = "1";
-        }
-        if (content.indexOf('\'') >= 0 || content.indexOf('\n') >= 0) {
-            content = "1";
-        }
-        String script =
-                "D=/data/data/com.mi.health/files/hcunlock\n" +
-                "mkdir -p $D 2>/dev/null\n" +
-                "U=$(stat -c %u /data/data/com.mi.health 2>/dev/null)\n" +
-                "G=$(stat -c %g /data/data/com.mi.health 2>/dev/null)\n" +
-                "if [ -n \"$U\" ]; then chown $U:$G $D 2>/dev/null; fi\n" +
-                "C=$(ls -Zd /data/data/com.mi.health/files 2>/dev/null | awk '{print $1}')\n" +
-                "if [ ! -f $D/sync.req ]; then touch $D/sync.req; fi\n" +
-                "echo '" + content + "' > $D/sync.req 2>/dev/null\n" +
-                "if ! grep -q '" + content + "' $D/sync.req 2>/dev/null; then echo noroot; exit 0; fi\n" +
-                "if [ -n \"$U\" ]; then chown $U:$G $D/sync.req 2>/dev/null; fi\n" +
-                "if [ -n \"$C\" ]; then chcon \"$C\" $D/sync.req 2>/dev/null; fi\n" +
-                "sleep 2\n" +
-                "if [ -s $D/sync.resp ]; then cat $D/sync.resp; exit 0; fi\n" +
-                "echo submitted";
-        return exec(script);
-    }
-
-    /**
-     * 读取最近一次手动同步进度：从 LSPosed 日志取最后一条
-     * "[HCUnlock][ManualSync] batch done type=<type> to=<sec>"。
-     * 返回 "progress <type> <sec>"；无进度或 root 不可用时返回 null。
-     */
-    public static String querySyncProgress() {
-        String out = exec("ls -t /data/adb/lspd/log/verbose_*.log 2>/dev/null | head -1"
-                + " | xargs grep -a 'ManualSync] batch done' 2>/dev/null | tail -1");
-        if (out == null) {
-            return null;
-        }
-        Matcher m = Pattern.compile("batch done type=(\\S+) to=(\\d+)").matcher(out);
-        if (m.find()) {
-            return "progress " + m.group(1) + " " + m.group(2);
-        }
-        return null;
-    }
-
-    /**
-     * 读取最近一次手动同步结果（守护线程写入的 sync.resp 内容）。
-     * @return 结果字符串；无结果或 root 不可用时返回 null
-     */
-    public static String readManualSyncResult() {
-        String out = exec("cat /data/data/com.mi.health/files/hcunlock/sync.resp 2>/dev/null");
-        if (out == null) {
-            return null;
-        }
-        String line = out.trim();
-        return line.isEmpty() ? null : line;
-    }
-
     private static String parseProcess(String out) {
         if (out == null) {
             return null;
@@ -157,12 +89,49 @@ public final class SuStatus {
     /**
      * 执行 su -c cmd；退出码 0 返回 stdout，否则返回 null。
      * 带 20s 超时（KernelSU 未授权时避免提示等待导致界面无反馈）与详细日志。
+     * 供 MiDbReader / BodyCompositionSync 等 root 数据通道复用（v1.3.0）。
      */
+    public static String execRoot(String cmd) {
+        return execRoot(cmd, null);
+    }
+
+    /**
+     * 执行 su -c cmd（v1.3.1 真机适配）。
+     *
+     * 背景：应用进程（untrusted_app 域）通过 su 得到的 root 进程会继承调用者的
+     * mount namespace，其中 /data/data 仅可见本应用 —— 无法看到 com.mi.health
+     * 的数据库目录。KernelSU/SukiSU 的 su 支持 -M（mount-master）在全局
+     * mount namespace 执行，故优先尝试 -M；不支持时（Magisk 等）回退普通 su。
+     *
+     * @param cmd      需要以 root 执行的命令
+     * @param extraLog 附加到日志的说明（可空）
+     */
+    public static String execRoot(String cmd, String extraLog) {
+        if (sUseMountMaster == null) {
+            // 探测一次 -M 支持（幂等；结果缓存）
+            String probe = execWithArgs(new String[]{"su", "-M", "-c", "id"}, "probe -M");
+            sUseMountMaster = Boolean.valueOf(probe != null);
+            Log.i(LOG_TAG, "su -M supported: " + sUseMountMaster);
+        }
+        if (sUseMountMaster) {
+            return execWithArgs(new String[]{"su", "-M", "-c", cmd},
+                    extraLog != null ? extraLog : cmd);
+        }
+        return execWithArgs(new String[]{"su", "-c", cmd},
+                extraLog != null ? extraLog : cmd);
+    }
+
+    private static volatile Boolean sUseMountMaster = null;
+
     private static String exec(String cmd) {
+        return execWithArgs(new String[]{"su", "-c", cmd}, cmd);
+    }
+
+    private static String execWithArgs(String[] argv, String logCmd) {
         Process p = null;
         try {
-            Log.i(LOG_TAG, "su exec: " + cmd);
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            Log.i(LOG_TAG, "su exec: " + logCmd);
+            p = Runtime.getRuntime().exec(argv);
             final Process proc = p;
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final ByteArrayOutputStream err = new ByteArrayOutputStream();

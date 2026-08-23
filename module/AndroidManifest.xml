@@ -1,10 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mi.health.hcunlock"
-    android:versionCode="4"
-    android:versionName="1.2.0">
+    android:versionCode="5"
+    android:versionName="1.3.0">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="35" />
+
+    <!-- v1.3.0 身体成分同步：身高/体重/体脂率/瘦体重(肌肉量)/水分/骨量/基础代谢
+         (Android 14+ Health Connect framework API；BMI 与内脏脂肪 HC 无原生类型) -->
+    <uses-permission android:name="android.permission.health.READ_HEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_HEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.WRITE_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.READ_LEAN_BODY_MASS" />
+    <uses-permission android:name="android.permission.health.WRITE_LEAN_BODY_MASS" />
+    <uses-permission android:name="android.permission.health.READ_BODY_WATER_MASS" />
+    <uses-permission android:name="android.permission.health.WRITE_BODY_WATER_MASS" />
+    <uses-permission android:name="android.permission.health.READ_BONE_MASS" />
+    <uses-permission android:name="android.permission.health.WRITE_BONE_MASS" />
+    <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE" />
+    <uses-permission android:name="android.permission.health.WRITE_BASAL_METABOLIC_RATE" />
 
     <!-- Android 11+ 包可见性：允许查询 Health Connect 与小米运动健康 -->
     <queries>
@@ -25,7 +42,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="解锁小米运动健康(com.mi.health)国行版的 Health Connect 同步，保留大陆服务器与国行手表连接" />
+            android:value="解锁小米运动健康(com.mi.health)国行版的 Health Connect 同步，保留大陆服务器与国行手表连接；支持体脂秤身体成分数据写入 Health Connect" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
@@ -41,6 +58,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Health Connect 权限用途入口：Android 15+ 读取 health.* 权限
+                 要求声明该 intent-filter（否则 HealthConnectManager.readRecords
+                 抛 "Incorrect health permission state"） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity>
 

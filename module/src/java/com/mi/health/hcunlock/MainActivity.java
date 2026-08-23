@@ -10,7 +10,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
-import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Toolbar;
@@ -43,13 +44,25 @@ public class MainActivity extends Activity {
     private TextView tvProc;
     private TextView tvPerm;
     private TextView tvSync;
-    private TextView tvSyncProgress;
     private TextView tvHint;
+    private View btnSyncBody;
+    private Switch switchAutoSync;
+    private TextView tvBodyPercent;
+    private TextView tvBodyStatus;
+
+    /** 自动同步轮询线程（界面在前台时运行） */
+    private volatile boolean autoSyncRunning = false;
+    private Thread autoSyncThread;
+    private static final long AUTO_SYNC_INTERVAL_MS = 30_000L;
+
+    private static volatile MainActivity sActivityRef = null;
+
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        sActivityRef = this;
 
         Toolbar toolbar = findViewById(R.id.toolbar);
         setActionBar(toolbar);
@@ -62,13 +75,15 @@ public class MainActivity extends Activity {
         tvProc = findViewById(R.id.tv_proc);
         tvPerm = findViewById(R.id.tv_perm);
         tvSync = findViewById(R.id.tv_sync);
-        tvSyncProgress = findViewById(R.id.tv_sync_progress);
         tvHint = findViewById(R.id.tv_hint);
+        btnSyncBody = findViewById(R.id.btn_sync_body);
+        switchAutoSync = findViewById(R.id.switch_auto_sync);
+        tvBodyPercent = findViewById(R.id.tv_body_percent);
+        tvBodyStatus = findViewById(R.id.tv_body_status);
 
         View btnOpenHc = findViewById(R.id.btn_open_hc);
         View btnOpenFitness = findViewById(R.id.btn_open_fitness);
-        View btnSyncHistory = findViewById(R.id.btn_sync_history);
-        Button btnRetest = findViewById(R.id.btn_retest);
+        View btnRetest = findViewById(R.id.btn_retest);
 
         btnOpenHc.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -82,10 +97,22 @@ public class MainActivity extends Activity {
                 launchApp(FITNESS_PKG);
             }
         });
-        btnSyncHistory.setOnClickListener(new View.OnClickListener() {
+        btnSyncBody.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                triggerManualSync();
+                startBodySync(true);
+            }
+        });
+        switchAutoSync.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                getSharedPreferences(BodyCompositionSync.PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(BodyCompositionSync.KEY_AUTO_SYNC, isChecked).apply();
+                if (isChecked) {
+                    startAutoSyncLoop();
+                } else {
+                    stopAutoSyncLoop();
+                }
             }
         });
         btnRetest.setOnClickListener(new View.OnClickListener() {
@@ -97,43 +124,126 @@ public class MainActivity extends Activity {
             }
         });
 
+        boolean auto = getSharedPreferences(BodyCompositionSync.PREFS, MODE_PRIVATE)
+                .getBoolean(BodyCompositionSync.KEY_AUTO_SYNC, true);
+        switchAutoSync.setChecked(auto);
+
         refreshStatus();
     }
 
-    /** 全量历史同步：root 写入 full 请求 -> :device 守护线程镜像入队并分批回填 */
-    private void triggerManualSync() {
-        Log.i(TAG, "manual sync button clicked");
-        final Toast busy = Toast.makeText(this, R.string.toast_sync_working,
-                Toast.LENGTH_SHORT);
-        busy.show();
+    // ==================== 身体数据同步（v1.3.0） ====================
+
+    /** 手动/自动同步入口：full=true 全量历史，false 增量 */
+    private void startBodySync(final boolean full) {
+        Log.i(TAG, "body sync triggered full=" + full);
+        btnSyncBody.setEnabled(false);
+        tvBodyPercent.setText("0%");
+        setBodyStatus(full ? "手动全量同步开始…" : "增量同步开始…");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String r = SuStatus.requestManualSync("full");
-                Log.i(TAG, "manual sync request result: " + r);
+                if (full) {
+                    BodyCompositionSync.syncAll(getApplicationContext(), bodyListener(full));
+                } else {
+                    BodyCompositionSync.syncIncremental(getApplicationContext(), bodyListener(full));
+                }
+            }
+        }, "HCUnlock-BodySync").start();
+    }
+
+    /** @param showToast 手动同步时 true（自动轮询静默，避免每 30s 弹窗） */
+    private BodyCompositionSync.ProgressListener bodyListener(final boolean showToast) {
+        return new BodyCompositionSync.ProgressListener() {
+            @Override
+            public void onProgress(final int done, final int total, final String label) {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        busy.cancel();
-                        interpretSyncResult(r);
+                        if (total > 0) {
+                            double pct = done * 100.0 / total;
+                            tvBodyPercent.setText(formatPct(pct));
+                        }
+                        if (label != null && !label.isEmpty()) {
+                            setBodyStatus(label);
+                        }
                     }
                 });
             }
-        }).start();
+
+            @Override
+            public void onDone(final boolean ok, final String msg) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        btnSyncBody.setEnabled(true);
+                        tvBodyPercent.setText(formatPct(ok ? 100.0 : 0.0));
+                        setBodyStatus(msg);
+                        if (showToast) {
+                            Toast.makeText(MainActivity.this,
+                                    ok ? R.string.body_sync_ok_marker : R.string.body_sync_err_marker,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        };
     }
 
-    private void interpretSyncResult(String r) {
-        if (r == null) {
-            Toast.makeText(this, R.string.toast_sync_no_root, Toast.LENGTH_SHORT).show();
+    /** 只展示最新一条状态（单行、超长省略），不堆叠历史日志 */
+    private void setBodyStatus(String text) {
+        if (text == null || text.isEmpty()) {
+            tvBodyStatus.setText(R.string.body_sync_idle);
             return;
         }
-        if (r.startsWith("ok") || r.startsWith("started") || r.startsWith("submitted")) {
-            Toast.makeText(this, R.string.toast_sync_ok, Toast.LENGTH_SHORT).show();
-        } else if (r.startsWith("err")) {
-            Toast.makeText(this, R.string.toast_sync_err, Toast.LENGTH_SHORT).show();
-        } else {
-            Toast.makeText(this, R.string.toast_sync_timeout, Toast.LENGTH_SHORT).show();
+        tvBodyStatus.setText(text);
+    }
+
+    /** 自动同步轮询：界面在前台且开关开启时每 30s 检查一次新数据 */
+    private void startAutoSyncLoop() {
+        if (autoSyncRunning) {
+            return;
         }
+        if (!switchAutoSync.isChecked()) {
+            return;
+        }
+        autoSyncRunning = true;
+        autoSyncThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (autoSyncRunning) {
+                    try {
+                        Thread.sleep(AUTO_SYNC_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (!autoSyncRunning) {
+                        return;
+                    }
+                    if (BodyCompositionSync.isBusy()) {
+                        continue;
+                    }
+                    try {
+                        BodyCompositionSync.syncIncremental(getApplicationContext(),
+                                bodyListener(false));
+                    } catch (Throwable t) {
+                        Log.w(TAG, "auto sync failed: " + t);
+                    }
+                }
+            }
+        }, "HCUnlock-AutoSync");
+        autoSyncThread.setDaemon(true);
+        autoSyncThread.start();
+        Log.i(TAG, "auto sync loop started");
+    }
+
+    private void stopAutoSyncLoop() {
+        autoSyncRunning = false;
+        Thread t = autoSyncThread;
+        if (t != null) {
+            t.interrupt();
+            autoSyncThread = null;
+        }
+        Log.i(TAG, "auto sync loop stopped");
     }
 
     @Override
@@ -141,6 +251,25 @@ public class MainActivity extends Activity {
         super.onResume();
         // 从其它应用返回时自动刷新（例如打开过小米运动健康后）
         refreshStatus();
+        // 开启自动同步时：进入界面立即增量同步一次（覆盖打开 App 期间的上秤数据）
+        if (switchAutoSync.isChecked() && !BodyCompositionSync.isBusy()) {
+            startAutoSyncLoop();
+            startBodySync(false);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopAutoSyncLoop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (sActivityRef == this) {
+            sActivityRef = null;
+        }
     }
 
     /** 读取 SharedPreferences（钩子/接收器回传）的状态 */
@@ -168,8 +297,7 @@ public class MainActivity extends Activity {
                 final int[] perms = SuStatus.queryHcPerms();
                 final String proc = SuStatus.queryHookProcess();
                 final int syncCount = SuStatus.querySyncCount();
-                final String syncProg = SuStatus.querySyncProgress();
-                if (perms == null && proc == null && syncCount < 0 && syncProg == null) {
+                if (perms == null && proc == null && syncCount < 0) {
                     return;
                 }
                 runOnUiThread(new Runnable() {
@@ -190,9 +318,6 @@ public class MainActivity extends Activity {
                         }
                         if (syncCount > s.syncCount) {
                             s.syncCount = syncCount;
-                        }
-                        if (syncProg != null) {
-                            s.syncProg = syncProg;
                         }
                         applyStatus(s);
                         // 持久化，之后即使无 root 也能展示
@@ -233,38 +358,27 @@ public class MainActivity extends Activity {
         tvSync.setText(s.syncCount > 0
                 ? String.format(Locale.getDefault(), "%d 次", s.syncCount)
                 : getString(R.string.sync_none));
-        tvSyncProgress.setText(formatProgress(s.syncProg));
     }
 
-    /** 解析守护线程写入的 sync.resp：progress <type> <sec> / started / fullok / err */
-    private String formatProgress(String raw) {
-        if (raw == null) {
-            return "-";
+    /**
+     * 百分比智能格式化（最多两位小数、去尾零）：
+     * 14.00 -> 14，14.50 -> 14.5，14.55 -> 14.55
+     */
+    private static String formatPct(double pct) {
+        // 防呆：<100 的值不允许四舍五入成 100%（如 99.995 -> 100）
+        if (pct > 0 && pct < 100.0 && Math.round(pct) >= 100) {
+            pct = Math.floor(pct * 100.0) / 100.0;
         }
-        String s = raw.trim();
-        if (s.startsWith("progress")) {
-            String[] p = s.split(" +");
-            if (p.length >= 3) {
-                try {
-                    long sec = Long.parseLong(p[2]);
-                    return p[1] + " 至 "
-                            + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                            .format(new Date(sec * 1000L));
-                } catch (Exception ignored) {
-                }
-            }
-            return getString(R.string.sync_in_progress);
+        if (pct == Math.floor(pct) && !Double.isInfinite(pct)) {
+            return String.valueOf((long) pct) + "%";
         }
-        if (s.startsWith("fullok") || s.startsWith("ok")) {
-            return getString(R.string.sync_done);
+        String s = String.format(Locale.US, "%.2f", pct);
+        // 去尾零与孤立小数点：14.50 -> 14.5
+        s = s.replaceAll("0+$", "");
+        if (s.endsWith(".")) {
+            s = s.substring(0, s.length() - 1);
         }
-        if (s.startsWith("started")) {
-            return getString(R.string.sync_in_progress);
-        }
-        if (s.startsWith("err")) {
-            return getString(R.string.sync_failed);
-        }
-        return "-";
+        return s + "%";
     }
 
     /** UI 状态数据 */
@@ -276,7 +390,6 @@ public class MainActivity extends Activity {
         long lastActive;
         String proc;
         int syncCount;
-        String syncProg;
     }
 
     private static String formatTime(long millis) {
