@@ -24,6 +24,8 @@ perm_module/*.zip
 screens/
 toolchain/dump*.txt
 toolchain/modules_config*.db
+toolchain/hc_db/
+toolchain/hc_backup/
 
 # ── 开发/系统杂项 ──
 *.log
