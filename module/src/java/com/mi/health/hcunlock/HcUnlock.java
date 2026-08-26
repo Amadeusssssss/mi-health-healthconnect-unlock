@@ -8,6 +8,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Process;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -30,6 +33,21 @@ import de.robv.android.xposed.XposedHelpers;
  *   全应用共有 81 处调用（服务器 URL、设备绑定、课程展示……），
  *   因此只对来自 HealthConnectComponent 调用栈的调用返回 false，
  *   其它调用完全保持原值，大陆服务器与国行设备逻辑不受影响。
+ *
+ * 门控 3 —— HR 同步兼容（:device 进程；小米 3.58.0 两个确定性 bug 的兜底）：
+ *   a) 2026-08-23 起手表侧 resting_heart_rate 的 value 由
+ *      {"bpm":N,"time":T} 变为 {"bpm":N,"date_time":T}，而 HrSyncBiz 解析
+ *      用的 HrItem 只有 @SerializedName("time")，date_time -> getTime()=0
+ *      -> 样本 1970-01-01 -> HeartRateRecord 校验失败 ->
+ *      "Time instant values must be within session interval" -> 整轮 daily
+ *      同步中止（仅心率停止，步数/睡眠/卡路里正常）。
+ *      -> Hook FitnessPersistUtils.fromJson()，解析 HrItem 前把
+ *      "date_time": 改写为 "time":（版本兼容；只对 HrItem 生效）。
+ *   b) BaseSyncBiz.syncAggregateAbleRecords 的范围映射 bug：30 分钟窗列表由
+ *      未同步行生成，但实体查询取全窗口（含已同步行），且映射不处理窗间隙，
+ *      间隙内的已同步行会落入下一个窗口 -> 越界样本 -> 同上异常。
+ *      -> Hook HrSyncBiz.generateHealthConnectRecordByTimeRange()，构建记录前
+ *      剔除时间落在 [start,end] 之外的实体（仅该窗口专用）。
  */
 public final class HcUnlock {
 
@@ -69,6 +87,7 @@ public final class HcUnlock {
         hookMineUtilIsGlobalRegion(cl);
         hookRegionExtIsInland(cl);
         hookHealthConnectAuthed(cl);
+        hookHrSyncCompatibility(cl);
 
         pingLoadedOnce();
     }
@@ -180,6 +199,94 @@ public final class HcUnlock {
             }
         }
         return false;
+    }
+
+    /**
+     * HR 同步兼容兜底（门控 3，见类注释）：
+     *   a) FitnessPersistUtils.fromJson：HrItem 解析前把 "date_time": 改写为 "time":
+     *      —— 兼容 2026-08-23 起手表侧 resting_heart_rate 的载荷格式变化；
+     *   b) HrSyncBiz.generateHealthConnectRecordByTimeRange：构建心率记录前
+     *      剔除时间不在 [start,end] 的实体（间隙已同步行混入导致越界样本）。
+     */
+    private static void hookHrSyncCompatibility(ClassLoader cl) {
+        try {
+            final Class<?> persistUtils = XposedHelpers.findClass(
+                    "com.xiaomi.fit.fitness.persist.utils.FitnessPersistUtils", cl);
+            XposedHelpers.findAndHookMethod(persistUtils, "fromJson", String.class, Class.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            Object value = param.args[0];
+                            Object clazz = param.args[1];
+                            if (!(value instanceof String) || !(clazz instanceof Class)) {
+                                return;
+                            }
+                            String clazzName = ((Class<?>) clazz).getName();
+                            if (!clazzName.endsWith(".HrItem")) {
+                                return;
+                            }
+                            String json = (String) value;
+                            if (json.contains("\"date_time\"")) {
+                                param.args[0] = json.replace("\"date_time\":", "\"time\":");
+                                XposedBridge.log(HC_TAG
+                                        + " fromJson(HrItem) date_time -> time compat");
+                            }
+                        }
+                    });
+            XposedBridge.log(HC_TAG + " hooked FitnessPersistUtils.fromJson (HrItem date_time compat)");
+        } catch (Throwable t) {
+            XposedBridge.log(HC_TAG + " failed to hook FitnessPersistUtils.fromJson: " + t);
+        }
+
+        try {
+            final Class<?> hrSyncBiz = XposedHelpers.findClass(
+                    "com.xiaomi.fitness.repo.healthconnect.biz.daily.HrSyncBiz", cl);
+            final Class<?> timeRange = XposedHelpers.findClass(
+                    "com.xiaomi.fitness.repo.healthconnect.biz.daily.TimeRange", cl);
+            XposedHelpers.findAndHookMethod(hrSyncBiz, "generateHealthConnectRecordByTimeRange",
+                    timeRange, List.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            Object range = param.args[0];
+                            Object entities = param.args[1];
+                            if (!(entities instanceof List)) {
+                                return;
+                            }
+                            long start = ((Number) XposedHelpers.callMethod(
+                                    range, "getStartTimeStamp")).longValue();
+                            long end = ((Number) XposedHelpers.callMethod(
+                                    range, "getEndTimeStamp")).longValue();
+                            List<?> src = (List<?>) entities;
+                            List<Object> kept = new ArrayList<Object>(src.size());
+                            int removed = 0;
+                            for (Object e : src) {
+                                boolean inWindow;
+                                try {
+                                    long t = ((Number) XposedHelpers.callMethod(
+                                            e, "getTime")).longValue();
+                                    inWindow = t >= start && t <= end;
+                                } catch (Throwable ignored) {
+                                    inWindow = true; // 拿不到时间字段就按原样保留
+                                }
+                                if (inWindow) {
+                                    kept.add(e);
+                                } else {
+                                    removed++;
+                                }
+                            }
+                            if (removed > 0) {
+                                param.args[1] = kept;
+                                XposedBridge.log(HC_TAG + " HrSyncBiz dropped "
+                                        + removed + " out-of-window entities ["
+                                        + start + "," + end + "]");
+                            }
+                        }
+                    });
+            XposedBridge.log(HC_TAG + " hooked HrSyncBiz#generateHealthConnectRecordByTimeRange");
+        } catch (Throwable t) {
+            XposedBridge.log(HC_TAG + " failed to hook HrSyncBiz: " + t);
+        }
     }
 
     // ==================== 状态回传（伴生 Provider） ====================

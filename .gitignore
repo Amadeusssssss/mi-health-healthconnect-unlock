@@ -26,6 +26,11 @@ toolchain/dump*.txt
 toolchain/modules_config*.db
 toolchain/hc_db/
 toolchain/hc_backup/
+toolchain/mi_data/
+toolchain/ci_apk/
+toolchain/hc_check*.png
+toolchain/hcunlock_check.png
+toolchain/mc.db
 
 # ── 开发/系统杂项 ──
 *.log

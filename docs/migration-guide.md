@@ -63,26 +63,48 @@ HC 数据库不是普通应用数据文件，**直接写入属于对系统内部
 - DB 直改：单事务一次成型（秒级完成）、不受限流、结果确定、可校验
   （integrity_check / foreign_key_check / UI 抽查）。
 
-### 2.1 已知问题：小米同步器的 hr 构建 bug（实测）
+### 2.1 已知问题：小米同步器的 hr 构建 bug（实测 + 根因确认）
 
-小米运动健康 3.58.0 的 `hr` 同步器在批量构建 `HeartRateRecord` 时会
-**确定性抛出** `Time instant values must be within session interval`，
-导致 `sync daily record result:false`，整轮 daily 同步被拖垮（现象即
-"HC 授权已开但不再同步"）。本机实测排除了 HC 库因素（空库时同样失败；
-删除全部当天 hr 段后仍失败），判定为 **Mi 端自身 bug**，触发条件与
-其"未同步 hr 窗口"有关。
+小米运动健康 3.58.0 的 `hr` 同步器会**确定性抛出**
+`Time instant values must be within session interval`，导致
+`sync daily record result:false`，整轮 daily 同步被拖垮（现象即
+"HC 授权已开但不再同步"，**仅心率停，步数/睡眠/卡路里正常**）。
 
-**处理**（数据已通过本工具迁入 HC 时）：
+**根因（2026-08-26 反编译 + 数据复现确认，两个 Mi 端 bug 叠加）**：
 
-1. 确认未同步数据已在 HC（本工具的导入已覆盖）——Mi 侧账本
-   `health_connect_sync_info` 中 `status != 1` 的行即未同步清单；
-2. 将 `com.mi.health` 私有库 `…/<UID>/cn/fitness_data` 的表中
-   `status` 置为 `1`（拉库 → 本地修改 → 回推，注意 `u0_a312`（uid 10312）
-   属主、`660` 权限与 `app_data_file:s0:c512,c768` SELinux 标签）;
-3. 重启小米运动健康后增量同步恢复（`sync daily record result:true`）。
+1. **范围映射 bug**（`BaseSyncBiz.syncAggregateAbleRecords`）：30 分钟时间窗列表
+   只由 `status=0` 的未同步行生成，但待插实体查询取 `[minRangeStart, maxRangeEnd)`
+   的**全窗口（含 status=1 已同步行）**；映射时仅 `time >= 窗end 则跳到下一个窗`，
+   不处理**窗与窗间隙**的行。当未同步行不连续（如 00:30-09:29 已标记、09:30 起
+   未标记），间隙内的已同步行全部落入 `[09:30:00, 09:59:59]` 窗口 →
+   `HeartRateRecord(09:30-09:59, 样本含 08:30-09:29)` → 校验失败 → 批量中止，
+   账本永不前进 → 永久卡死。**典型触发场景**：`resting_heart_rate` 行
+   （时间戳=当天 08:00）以未同步状态出现，产生前置窗口，而它前后的小时
+   数据已同步 → 间隙出现。
+2. **`date_time` 载荷格式 bug**：2026-08-23 起手表侧 `resting_heart_rate`
+   payload 从 `{"bpm":N,"time":T}` 变为 `{"bpm":N,"date_time":T}`；
+   `HrSyncBiz` 解析用的 `HrItem` 只有 `@SerializedName("time")`，
+   `date_time` → `getTime()=0` → 样本 1970-01-01 → 必然越界 → 同样异常。
+   （8/23 起每天 08:00 的 resting 行都会成为毒样本，直到被修复。）
 
-> 由于本工具的 hr 导入使用官方 clientId 样式，Mi 端即使重推也是**更新**而非
-> 重复录入，两条路径天然幂等。
+**判定**：`logcat -d | grep -E "BaseSyncBiz-hr|sync daily record"` 出现
+`insert record exception: Time instant values must be within session interval`
+且 `sync daily record result:false`；小米库
+`…/<UID>/cn/fitness_data` 的 `health_connect_sync_info` 中
+`type='hr' AND status=0` 行数持续增长。
+
+**修复方法一（推荐，官方同步收尾）**：把 resting 行 value 中
+`"date_time":` 改写为 `"time":`，毒样本即恢复正常；若此前缺失的数据
+未在 HC 落库，先按第 5 节把缺失段迁入（官方段格式），再放开同步。
+实机已验证：改写后 `sync hr unSync size:3522 → insert record size:N → sync
+daily record result:true`，2 天缺失心率全部回填，增量恢复。
+一键脚本与完整步骤见 `toolchain/fix_mi_hr_sync.md`。
+
+**修复方法二（数据已迁入 HC 时的应急）**：`health_connect_sync_info` 中
+`status != 1` 的行即未同步清单；若已用本工具迁入 HC，可直接标 `status=1`
+（拉库 → 本地修改 → 回推，注意 `u0_a312`（uid 10312）属主、`660` 权限与
+`app_data_file:s0:c512,c768` SELinux 标签），重启小米运动健康后增量同步恢复
+（`sync daily record result:true`）。
 
 ## 3. 为什么需要本工具
 
