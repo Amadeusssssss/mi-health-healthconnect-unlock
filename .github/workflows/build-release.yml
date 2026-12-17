@@ -69,14 +69,81 @@ jobs:
           apk.close()
           EOF
           $BT/zipalign -f 4 $OUT/unsigned.apk $OUT/aligned.apk
-          echo "${KEYSTORE_B64}" | base64 -d > $OUT/release.keystore
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 -d > $OUT/release.keystore
+            KS_PASS="${KEYSTORE_PASS}"
+          else
+            KS_PASS="hcunlock123"
+            keytool -genkeypair -keystore $OUT/release.keystore \
+              -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -alias hcunlock -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=HCUnlock, OU=Dev, O=HCUnlock, L=Local, ST=Local, C=CN"
+          fi
           $BT/apksigner sign --ks $OUT/release.keystore \
-            --ks-pass pass:${KEYSTORE_PASS} \
-            --ks-key-alias hcunlock --key-pass pass:${KEYSTORE_PASS} \
+            --ks-pass pass:${KS_PASS} \
+            --ks-key-alias hcunlock --key-pass pass:${KS_PASS} \
             --out $OUT/HCUnlock.apk $OUT/aligned.apk
           $BT/apksigner verify --verbose $OUT/HCUnlock.apk | head -6
           rm -f $OUT/release.keystore
           ls -la $OUT/
+
+      - name: Verify lean body mass logic
+        run: |
+          set -e
+          TEST_DIR=module/out/test
+          mkdir -p "$TEST_DIR/com/mi/health/hcunlock"
+          cat > "$TEST_DIR/com/mi/health/hcunlock/LeanBodyMassCheck.java" <<'EOF'
+          package com.mi.health.hcunlock;
+
+          public class LeanBodyMassCheck {
+              private static MiDbReader.BmiItem item(Double weight, Double fat, Double muscle) {
+                  MiDbReader.BmiItem it = new MiDbReader.BmiItem();
+                  it.time = 1797000000L;
+                  it.weightKg = weight;
+                  it.bodyFatRate = fat;
+                  it.muscleKg = muscle;
+                  return it;
+              }
+
+              private static void assertClose(String name, Double actual, double expected) {
+                  if (actual == null || Math.abs(actual - expected) > 1e-6) {
+                      throw new AssertionError(name + ": expected " + expected + ", got " + actual);
+                  }
+                  System.out.println("PASS " + name + " -> " + actual);
+              }
+
+              private static void assertNull(String name, Double actual) {
+                  if (actual != null) {
+                      throw new AssertionError(name + ": expected null, got " + actual);
+                  }
+                  System.out.println("PASS " + name + " -> null");
+              }
+
+              public static void main(String[] args) {
+                  assertClose("S800_real_data", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, 16.9, 78.7)), 56.8404);
+                  assertClose("Normal_scale_kg", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, 16.9, 53.8)), 56.8404);
+                  assertClose("No_fat_pct_muscle", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, null, 78.7)), 53.8308);
+                  assertClose("No_fat_kg_muscle", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, null, 53.8)), 53.8);
+                  assertNull("Zero_fat_weight_only", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, 0.0, 0.0)));
+                  assertNull("Muscle_ge_100", BodyCompositionSync.resolveLeanBodyMassKg(item(68.4, null, 120.0)));
+                  assertNull("Weight_NaN", BodyCompositionSync.resolveLeanBodyMassKg(item(Double.NaN, 16.9, 53.8)));
+                  assertNull("Weight_negative", BodyCompositionSync.resolveLeanBodyMassKg(item(-68.4, 16.9, 53.8)));
+                  assertNull("Weight_null", BodyCompositionSync.resolveLeanBodyMassKg(item(null, 16.9, 53.8)));
+                  System.out.println("All LeanBodyMassCheck assertions passed.");
+              }
+          }
+          EOF
+          javac -source 8 -target 8 -encoding UTF-8 \
+            -cp module/out/classes:android-sdk/platforms/android-35/android.jar \
+            -d "$TEST_DIR" "$TEST_DIR/com/mi/health/hcunlock/LeanBodyMassCheck.java"
+          java -cp "$TEST_DIR":module/out/classes:android-sdk/platforms/android-35/android.jar \
+            com.mi.health.hcunlock.LeanBodyMassCheck
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HCUnlock-apk
+          path: module/out/HCUnlock.apk
 
       - name: Package perm boot module zip
         run: |
@@ -87,6 +154,7 @@ jobs:
           ls -la perm_module/
 
       - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
