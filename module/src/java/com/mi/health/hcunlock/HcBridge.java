@@ -255,9 +255,9 @@ public final class HcBridge {
                 Instant.ofEpochSecond(timeSec), Percentage.fromValue(percent)).build();
     }
 
-    /** 肌肉量 -> LeanBodyMass（HC 无 MuscleMass 类型，用去脂体重近似） */
+    /** 瘦体重（去脂体重，kg） -> LeanBodyMassRecord */
     public static LeanBodyMassRecord makeLeanBodyMass(long timeSec, double kg) {
-        return new LeanBodyMassRecord.Builder(baseMeta("mi_hcunlock_lean_mass_" + timeSec, 0, true),
+        return new LeanBodyMassRecord.Builder(baseMeta("mi_hcunlock_lean_mass_" + timeSec, 1, true),
                 Instant.ofEpochSecond(timeSec), Mass.fromGrams(kg * 1000.0)).build();
     }
 

@@ -273,6 +273,44 @@ public final class BodyCompositionSync {
         done(listener, true, msg.toString());
     }
 
+    private static boolean isFinite(Double v) {
+        return v != null && !Double.isNaN(v) && !Double.isInfinite(v);
+    }
+
+    private static boolean isFinitePositive(Double v) {
+        return isFinite(v) && v > 0.0;
+    }
+
+    private static boolean isFiniteInOpenRange(Double v, double minExclusive, double maxExclusive) {
+        return isFinite(v) && v > minExclusive && v < maxExclusive;
+    }
+
+    /**
+     * 计算符合 Health Connect 定义的瘦体重（去脂体重，kg = 体重 × (1 - 体脂率/100)）。
+     * 小米运动健康不同体脂秤（如 S800）的 muscleMass 字段可能存的是肌肉率百分比而非 kg，
+     * 且肌肉量不含骨量；因此优先用体重与体脂率计算。
+     * 若缺少有效体脂率，再回退到 muscleKg（若 >= weightKg 且 < 100 视为百分比并换算）。
+     * 最终结果必须满足 > 0 且 < weightKg，否则返回 null（不写入）。
+     */
+    static Double resolveLeanBodyMassKg(MiDbReader.BmiItem item) {
+        if (item == null || !isFinitePositive(item.weightKg) || item.weightKg > 1000.0) {
+            return null;
+        }
+        double weight = item.weightKg;
+        if (isFiniteInOpenRange(item.bodyFatRate, 0.0, 100.0)) {
+            double lbm = weight * (1.0 - item.bodyFatRate / 100.0);
+            return (lbm > 0.0 && lbm < weight) ? lbm : null;
+        }
+        if (isFinitePositive(item.muscleKg)) {
+            double candidate = item.muscleKg;
+            if (candidate >= weight && candidate < 100.0) {
+                candidate = weight * candidate / 100.0;
+            }
+            return (candidate > 0.0 && candidate < weight) ? candidate : null;
+        }
+        return null;
+    }
+
     /**
      * 把单条体脂秤记录转换为 HC Records 并加入待写批次。
      * BMI / 内脏脂肪：HC 无原生类型，仅记录 skip 提示。
@@ -280,22 +318,25 @@ public final class BodyCompositionSync {
     private static void collectItemRecords(MiDbReader.BmiItem item,
                                            List<Record> pending, StringBuilder skipped) {
         long t = item.time;
-        if (item.weightKg != null && item.weightKg > 0) {
+        boolean validWeight = isFinitePositive(item.weightKg) && item.weightKg <= 1000.0;
+        if (validWeight) {
             pending.add(HcBridge.makeWeight(t, item.weightKg));
         }
-        if (item.bodyFatRate != null) {
+        if (isFiniteInOpenRange(item.bodyFatRate, 0.0, 100.0)) {
             pending.add(HcBridge.makeBodyFat(t, item.bodyFatRate));
         }
-        if (item.muscleKg != null && item.muscleKg > 0) {
-            pending.add(HcBridge.makeLeanBodyMass(t, item.muscleKg));
+        Double leanKg = resolveLeanBodyMassKg(item);
+        if (leanKg != null) {
+            pending.add(HcBridge.makeLeanBodyMass(t, leanKg));
         }
-        if (item.waterPct != null && item.waterPct > 0 && item.weightKg != null) {
+        if (validWeight && isFiniteInOpenRange(item.waterPct, 0.0, 100.0)) {
             pending.add(HcBridge.makeBodyWaterMass(t, item.weightKg, item.waterPct));
         }
-        if (item.boneKg != null && item.boneKg > 0) {
+        if (isFinitePositive(item.boneKg) && item.boneKg <= 1000.0
+                && (!validWeight || item.boneKg < item.weightKg)) {
             pending.add(HcBridge.makeBoneMass(t, item.boneKg));
         }
-        if (item.bmrKcal != null && item.bmrKcal > 0) {
+        if (isFinitePositive(item.bmrKcal) && item.bmrKcal <= 10000.0) {
             pending.add(HcBridge.makeBasalMetabolicRate(t, item.bmrKcal));
         }
         if (item.bmi != null && skipped.indexOf("BMI") < 0) {

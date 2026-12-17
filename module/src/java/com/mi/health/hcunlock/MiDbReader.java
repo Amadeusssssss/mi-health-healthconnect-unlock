@@ -249,7 +249,7 @@ public final class MiDbReader {
             return null;
         }
         double v = c.getDouble(idx);
-        return v;
+        return (Double.isNaN(v) || Double.isInfinite(v)) ? null : v;
     }
 
     /** 自适应：遍历 sqlite_master 找表名含 weight 的表并猜测列 */
@@ -354,10 +354,10 @@ public final class MiDbReader {
     private static Double valueOrNull(JSONObject o, String key) {
         try {
             Object v = o.get(key);
-            if (v instanceof Number) {
-                return ((Number) v).doubleValue();
-            }
-            return Double.parseDouble(String.valueOf(v));
+            double d = (v instanceof Number)
+                    ? ((Number) v).doubleValue()
+                    : Double.parseDouble(String.valueOf(v));
+            return (Double.isNaN(d) || Double.isInfinite(d)) ? null : d;
         } catch (Throwable t) {
             return null;
         }
